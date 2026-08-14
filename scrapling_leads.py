@@ -15,6 +15,10 @@ Outputs one markdown file per source into ./leads plus a master file
 LEADS_MASTER.md sorted by priority location. PDF brochures/directories
 found on-page are captured with their direct links.
 
+Leads that carry a reachable contact (phone or email) are sorted to the
+top of every list - a contact lookup pass fetches detail pages with
+Scrapling and drops the discovered number/email next to the lead.
+
 Uses the Scrapling library (https://github.com/D4Vinci/Scrapling):
   - Fetcher.get   : fast static fetch with curl-cffi TLS fingerprinting
   - AsyncFetcher  : concurrent fetching for speed
@@ -115,6 +119,15 @@ def clean(text: str | None) -> str:
     if not text:
         return ""
     return re.sub(r"\s+", " ", text).strip()
+
+
+def has_contact(lead: "Lead") -> bool:
+    return bool(lead.phone or lead.email)
+
+
+def sort_leads_contact_first(leads: list["Lead"]) -> list["Lead"]:
+    """Stable sort: leads with a phone/email float to the top."""
+    return sorted(leads, key=lambda l: not has_contact(l))
 
 
 def first_text(node, *selectors) -> str:
@@ -529,7 +542,51 @@ async def enrich_exportersindia(leads: list[Lead], cost: CostTracker, depth: int
         await asyncio.sleep(0.2)
 
 
-async def fetch_source(src: Source, cost: CostTracker, max_pages: int, crawl_depth: int = 8) -> tuple[Source, list[Lead], list[str]]:
+async def enrich_contacts(leads: list[Lead], cost: CostTracker, depth: int, source_key: str) -> None:
+    """Generic contact enrichment: fetch each lead's detail page and pull the
+    first tel:/mailto:/phone the page exposes. Leads without any contact
+    detail are the targets, so the ones that come back enriched are exactly
+    the leads a salesperson can actually call."""
+
+    def valid_phone(p: str) -> bool:
+        d = re.sub(r"\D", "", p)
+        return 8 <= len(d) <= 13
+
+    def site_owned(email: str, website: str) -> bool:
+        dom = email.split("@")[-1].lower()
+        return dom in (website or "").lower() or dom in source_key.lower()
+
+    targets = [l for l in leads if not has_contact(l) and str(l.website).startswith("http")][:depth]
+    for l in targets:
+        try:
+            resp = await AsyncFetcher.get(l.website, timeout=20, headers=UA_HEADERS)
+            cost.record(source_key, len(resp.html_content))
+            html = resp.html_content[:300_000]
+            tel = [t for t in re.findall(r'tel:([^"\'<>]+)', html) if valid_phone(t)]
+            if tel:
+                l.phone = clean(tel[0])
+            mails = EMAIL_RE.findall(html)
+            mails = [m for m in mails
+                     if "sentry" not in m.lower()
+                     and not m.lower().endswith((".png", ".jpg", ".webp", ".gif"))
+                     and not site_owned(m, l.website)]
+            if mails:
+                l.email = clean(mails[0])
+            if not (l.phone or l.email):
+                ctx = re.search(
+                    r'(?:call|phone|contact|mobile|number)[^0-9]{0,40}'
+                    r'((?:\+?\d{1,3}[\s\-]?)?\d{3,5}[\s\-]?\d{3,5}[\s\-]?\d{3,5})',
+                    html, re.I)
+                if ctx and valid_phone(ctx.group(1)):
+                    l.phone = clean(ctx.group(1))
+            if has_contact(l):
+                l.notes = f"Contact verified on detail page | {l.notes}" if l.notes else "Contact verified on detail page"
+        except Exception as e:
+            log.debug("contact enrich failed for %s: %s", l.website, str(e)[:70])
+        await asyncio.sleep(0.15)
+
+
+async def fetch_source(src: Source, cost: CostTracker, max_pages: int, crawl_depth: int = 8, contact_depth: int = 6) -> tuple[Source, list[Lead], list[str]]:
     leads: list[Lead] = []
     pdfs: list[str] = []
     for page_no in range(1, max_pages + 1):
@@ -555,6 +612,9 @@ async def fetch_source(src: Source, cost: CostTracker, max_pages: int, crawl_dep
                 await asyncio.sleep(0.4)
     if "exportersindia" in src.key:
         await enrich_exportersindia(leads, cost, crawl_depth, src.key)
+    if contact_depth > 0:
+        await enrich_contacts(leads, cost, contact_depth, src.key)
+    leads.sort(key=lambda l: not has_contact(l))
     return src, leads, pdfs
 
 
@@ -672,6 +732,7 @@ def main() -> None:
     ap.add_argument("--category", choices=[k.lower() for k in CATEGORY_ORDER], help="filter by category")
     ap.add_argument("--max-pages", type=int, default=2, help="max result pages per source")
     ap.add_argument("--crawl-depth", type=int, default=12, help="product pages to crawl per exportersindia source")
+    ap.add_argument("--contact-depth", type=int, default=6, help="detail pages to crawl per source for phone/email lookup (0 disables)")
     ap.add_argument("--out-dir", default="leads", help="output directory for markdown files")
     ap.add_argument("--limit", type=int, default=0, help="hard cap on leads per source (0 = no cap)")
     args = ap.parse_args()
@@ -692,7 +753,7 @@ def main() -> None:
 
     async def run_all() -> None:
         for src in sources:
-            _, leads, pdfs = await fetch_source(src, cost, args.max_pages, args.crawl_depth)
+            _, leads, pdfs = await fetch_source(src, cost, args.max_pages, args.crawl_depth, args.contact_depth)
             if args.limit and len(leads) > args.limit:
                 leads = leads[: args.limit]
             results.append((src, leads, pdfs))
