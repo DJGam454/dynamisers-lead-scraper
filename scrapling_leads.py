@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Dynamisers Lead Scraper (Scrapling Edition)
+Scrapling Lead Scraper
 ===========================================
 
-High-quality business lead generation for https://dynamisers.com
+High-quality B2B lead generation via static web scraping
 
 Scrapes static (server-rendered) web directories for business leads
 grouped by priority location and category:
@@ -52,7 +52,7 @@ from typing import Any, Callable, Iterable
 from scrapling.fetchers import AsyncFetcher, Fetcher
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("dynamisers")
+log = logging.getLogger("scrapling-leads")
 
 UA_HEADERS = {
     "Accept-Language": "en-GB,en;q=0.9",
@@ -676,7 +676,7 @@ def write_master_md(all_data: list[tuple[Source, list[Lead], list[str]]], out_di
     path = out_dir / "LEADS_MASTER.md"
     total = sum(len(leads) for _, leads, _ in all_data)
     lines = [
-        "# Dynamisers - Master Lead List",
+        "# Scrapling Lead Scraper - Master Lead List",
         "",
         f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} via Scrapling static fetcher",
         f"Total leads: {total}",
@@ -727,7 +727,7 @@ def write_master_md(all_data: list[tuple[Source, list[Lead], list[str]]], out_di
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Dynamisers lead scraper (Scrapling)")
+    ap = argparse.ArgumentParser(description="Scrapling lead scraper (static, async)")
     ap.add_argument("--location", choices=[k.lower() for k in LOCATION_ORDER], help="filter by location")
     ap.add_argument("--category", choices=[k.lower() for k in CATEGORY_ORDER], help="filter by category")
     ap.add_argument("--max-pages", type=int, default=2, help="max result pages per source")
